@@ -1,64 +1,90 @@
+"""CustomTkinter front end for :class:`~yt_dlp_script.downloader.DownloadManager`.
+
+Threading model: yt-dlp runs on a daemon worker thread. Worker threads never
+touch Tk directly; they enqueue callables with :meth:`YTDLPDownloader._post`,
+and the Tk main loop drains that queue every ``UI_POLL_MS`` milliseconds.
+"""
+
 import logging
 import os
-import sys
+import queue
 import threading
+import time
+import tkinter as tk
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Optional
+from tkinter import filedialog, messagebox
+from typing import Any
 
 import customtkinter as ctk
-import tkinter as tk
-from tkinter import filedialog, messagebox
 
 from yt_dlp_script.config import (
-    BG_COLOR,
+    APP_NAME,
+    AUDIO_FORMATS,
+    AUDIO_NONE,
+    BORDER_COLOR,
+    BUTTON_HEIGHT,
     BUTTON_HEIGHT_LARGE,
-    BUTTON_HEIGHT_SMALL,
     BUTTON_WIDTH_CANCEL,
     BUTTON_WIDTH_DOWNLOAD,
-    BUTTON_WIDTH_UPDATE,
-    CANCEL_BTN_COLOR,
-    CANCEL_BTN_TEXT_COLOR,
-    DEFAULT_AUDIO,
-    DEFAULT_RESOLUTION,
-    DEFAULT_VIDEO_FORMAT,
-    ENTRY_WIDTH_FOLDER,
-    ENTRY_WIDTH_MAIN,
+    BUTTON_WIDTH_SMALL,
+    CARD_BG,
+    CARD_GAP,
+    CARD_PAD,
+    CORNER_RADIUS,
+    DANGER_COLOR,
+    DANGER_HOVER,
+    DISABLED_TEXT,
+    ERROR_COLOR,
     FONT,
     FONT_BOLD,
-    FRAME_PADX,
-    HOVER_COLOR,
-    PAD_X_BROWSE,
-    PAD_X_BUTTON,
-    PAD_X_DEFAULT,
-    PAD_X_FRAME,
-    PAD_X_LABEL,
-    PAD_X_RES,
-    PAD_X_SSL,
-    PAD_Y_BUTTON,
-    PAD_Y_DEFAULT,
-    PAD_Y_PROGRESS,
-    PAD_Y_SSL,
-    PAD_Y_STATUS,
-    PAD_Y_TOP,
-    PAD_Y_UPDATE,
-    PLAYLIST_DEFAULT,
+    FONT_BUTTON_LARGE,
+    FONT_SMALL,
+    FONT_TITLE,
+    INPUT_BG,
+    LOG_FILE,
+    MODE_AUDIO,
+    MODES,
+    OUTER_PAD,
     PRIMARY_COLOR,
+    PRIMARY_HOVER,
+    PRIMARY_TEXT,
     PROGRESS_BAR_HEIGHT,
-    PROGRESS_BAR_WIDTH,
-    UPDATE_BTN_COLOR,
+    PROGRESS_THROTTLE_S,
+    RESOLUTIONS,
+    SECONDARY_BTN,
+    SECONDARY_HOVER,
+    SETTINGS_FILE,
+    SUCCESS_COLOR,
+    TEXT_COLOR,
+    TEXT_MUTED,
+    UI_POLL_MS,
+    VIDEO_FORMATS,
+    WARNING_COLOR,
+    WINDOW_BG,
     WINDOW_GEOMETRY,
-    WINDOW_RESIZABLE,
+    WINDOW_MIN_SIZE,
     WRAP_LENGTH,
 )
-from yt_dlp_script.downloader import DownloadManager, DownloadResult
-from yt_dlp_script.exceptions import (
-    FolderNotFoundError,
-    ValidationError,
+from yt_dlp_script.downloader import (
+    DownloadManager,
+    DownloadRequest,
+    DownloadResult,
+    ProgressUpdate,
+    describe_postprocessor,
+    describe_progress,
 )
+from yt_dlp_script.exceptions import FolderNotFoundError, ValidationError
+from yt_dlp_script.settings import Settings, load_settings, save_settings
 from yt_dlp_script.utils import (
+    configure_logging,
     fetch_latest_version,
-    format_eta,
     get_current_version,
+    is_newer_version,
+    is_playlist_url,
+    normalize_url,
+    open_folder,
+    resolve_folder,
     update_yt_dlp,
     validate_folder,
     validate_url,
@@ -66,435 +92,685 @@ from yt_dlp_script.utils import (
 
 logger = logging.getLogger(__name__)
 
+UICallback = Callable[[], None]
 
-class YTDLPDownloader(ctk.CTk):  # type: ignore[misc]  # customtkinter stubs are incomplete
-    def __init__(self) -> None:
-        super().__init__()
-        self.title("YouTube Downloader (yt-dlp Wrapper)")
+STATUS_COLORS: dict[str, str] = {
+    "info": TEXT_MUTED,
+    "success": SUCCESS_COLOR,
+    "warning": WARNING_COLOR,
+    "error": ERROR_COLOR,
+}
+
+
+class YTDLPDownloader(ctk.CTk):  # type: ignore[misc]  # customtkinter ships no type stubs
+    """Main application window."""
+
+    def __init__(self, settings_path: Path = SETTINGS_FILE) -> None:
+        """Build the window, restore saved preferences and start background checks."""
+        super().__init__(fg_color=WINDOW_BG)
+        self.title(f"{APP_NAME} · yt-dlp")
         self.geometry(WINDOW_GEOMETRY)
-        self.resizable(*WINDOW_RESIZABLE)
-        self.configure(bg=BG_COLOR)
+        self.minsize(*WINDOW_MIN_SIZE)
 
         self.manager = DownloadManager()
+        self._settings_path = settings_path
+        settings = load_settings(settings_path)
 
-        self.url_var: tk.StringVar = tk.StringVar()
-        self.folder_var: tk.StringVar = tk.StringVar(
-            value=str(Path.home() / "Downloads")
-        )
-        self.resolution_var: tk.StringVar = tk.StringVar(value=DEFAULT_RESOLUTION)
-        self.audio_var: tk.StringVar = tk.StringVar(value=DEFAULT_AUDIO)
-        self.video_format_var: tk.StringVar = tk.StringVar(
-            value=DEFAULT_VIDEO_FORMAT
-        )
-        self.ssl_bypass_var: tk.BooleanVar = tk.BooleanVar(value=False)
-        self.playlist_var: tk.BooleanVar = tk.BooleanVar(value=PLAYLIST_DEFAULT)
+        self._ui_queue: queue.SimpleQueue[UICallback] = queue.SimpleQueue()
+        self._closing = False
+        self._busy = False
+        self._updating = False
+        self._ffmpeg_warned = False
+        self._last_progress_post = 0.0
+
+        self.url_var = tk.StringVar()
+        self.folder_var = tk.StringVar(value=settings.folder)
+        self.mode_var = tk.StringVar(value=settings.mode)
+        self.resolution_var = tk.StringVar(value=settings.resolution)
+        self.video_format_var = tk.StringVar(value=settings.video_format)
+        self.audio_var = tk.StringVar(value=settings.audio_format)
+        self.ssl_bypass_var = tk.BooleanVar(value=False)
+        self.playlist_var = tk.BooleanVar(value=settings.playlist)
 
         self.manager.on_progress(self._on_progress_hook)
 
         self._create_widgets()
+        self._apply_mode()
+        self._bind_shortcuts()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self.after(UI_POLL_MS, self._poll_ui_queue)
         threading.Thread(target=self._check_version_worker, daemon=True).start()
+        self.url_entry.focus_set()
 
     # ── Widget creation ────────────────────────────────────────────────────────
 
     def _create_widgets(self) -> None:
-        self._create_url_section()
-        self._create_folder_section()
-        self._create_options_section()
-        self._create_checkboxes()
-        self._create_update_button()
-        self._create_action_buttons()
-        self._create_status_section()
+        self.grid_columnconfigure(0, weight=1)
+        self._create_header(row=0)
+        self._create_url_section(row=1)
+        self._create_folder_section(row=2)
+        self._create_options_section(row=3)
+        self._create_action_section(row=4)
+        self._create_footer(row=6)
+        self.grid_rowconfigure(5, weight=1)  # spacer keeps the footer at the bottom
 
-    def _create_url_section(self) -> None:
-        self.url_label = ctk.CTkLabel(
-            self, text="YouTube URL:", font=FONT_BOLD, text_color=PRIMARY_COLOR
-        )
-        self.url_label.pack(pady=PAD_Y_TOP)
-
-        self.url_entry = ctk.CTkEntry(
+    def _make_card(self, row: int, title: str) -> ctk.CTkFrame:
+        card = ctk.CTkFrame(
             self,
-            textvariable=self.url_var,
-            width=ENTRY_WIDTH_MAIN,
-            font=FONT,
-            fg_color=BG_COLOR,
-            text_color=PRIMARY_COLOR,
-            border_color=PRIMARY_COLOR,
+            fg_color=CARD_BG,
+            corner_radius=CORNER_RADIUS,
+            border_width=1,
+            border_color=BORDER_COLOR,
         )
-        self.url_entry.pack(pady=PAD_Y_DEFAULT)
-        self.url_entry.bind("<Return>", lambda _: self.start_download())
-
-    def _create_folder_section(self) -> None:
-        self.folder_frame = ctk.CTkFrame(self, fg_color=BG_COLOR)
-        self.folder_frame.pack(pady=PAD_Y_DEFAULT, fill="x", padx=FRAME_PADX)
-
-        self.folder_label = ctk.CTkLabel(
-            self.folder_frame,
-            text="Save Folder:",
-            font=FONT,
-            text_color=PRIMARY_COLOR,
+        card.grid(row=row, column=0, sticky="ew", padx=OUTER_PAD, pady=(0, CARD_GAP))
+        card.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(card, text=title, font=FONT_BOLD, text_color=TEXT_COLOR).grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=CARD_PAD, pady=(CARD_PAD - 4, 4)
         )
-        self.folder_label.pack(side="left", padx=PAD_X_LABEL)
+        return card
 
-        self.folder_entry = ctk.CTkEntry(
-            self.folder_frame,
-            textvariable=self.folder_var,
-            width=ENTRY_WIDTH_FOLDER,
+    def _make_entry(self, parent: Any, variable: tk.StringVar) -> ctk.CTkEntry:
+        return ctk.CTkEntry(
+            parent,
+            textvariable=variable,
+            height=BUTTON_HEIGHT,
             font=FONT,
-            fg_color=BG_COLOR,
-            text_color=PRIMARY_COLOR,
-            border_color=PRIMARY_COLOR,
+            fg_color=INPUT_BG,
+            text_color=TEXT_COLOR,
+            border_color=BORDER_COLOR,
         )
-        self.folder_entry.pack(side="left", padx=PAD_X_DEFAULT)
 
-        self.browse_btn = ctk.CTkButton(
-            self.folder_frame,
-            text="Browse",
-            command=self.browse_folder,
+    def _make_button(
+        self, parent: Any, text: str, command: UICallback, primary: bool = False
+    ) -> ctk.CTkButton:
+        return ctk.CTkButton(
+            parent,
+            text=text,
+            command=command,
+            width=BUTTON_WIDTH_SMALL,
+            height=BUTTON_HEIGHT,
+            font=FONT,
+            fg_color=PRIMARY_COLOR if primary else SECONDARY_BTN,
+            hover_color=PRIMARY_HOVER if primary else SECONDARY_HOVER,
+            text_color=PRIMARY_TEXT if primary else TEXT_COLOR,
+            text_color_disabled=DISABLED_TEXT,
+        )
+
+    def _make_option_menu(
+        self, parent: Any, variable: tk.StringVar, values: tuple[str, ...]
+    ) -> ctk.CTkOptionMenu:
+        return ctk.CTkOptionMenu(
+            parent,
+            variable=variable,
+            values=list(values),
+            width=110,
+            height=BUTTON_HEIGHT,
+            font=FONT,
+            dropdown_font=FONT,
+            fg_color=SECONDARY_BTN,
+            button_color=SECONDARY_BTN,
+            button_hover_color=SECONDARY_HOVER,
+            text_color=TEXT_COLOR,
+            text_color_disabled=DISABLED_TEXT,
+        )
+
+    def _make_checkbox(self, parent: Any, text: str, variable: tk.BooleanVar) -> ctk.CTkCheckBox:
+        return ctk.CTkCheckBox(
+            parent,
+            text=text,
+            variable=variable,
+            font=FONT,
+            text_color=TEXT_COLOR,
+            text_color_disabled=DISABLED_TEXT,
             fg_color=PRIMARY_COLOR,
-            text_color=BG_COLOR,
-            font=FONT_BOLD,
+            hover_color=PRIMARY_HOVER,
+            checkmark_color=PRIMARY_TEXT,
+            border_color=TEXT_MUTED,
+            checkbox_width=20,
+            checkbox_height=20,
         )
-        self.browse_btn.pack(side="left", padx=PAD_X_BROWSE)
 
-    def _create_options_section(self) -> None:
-        self.options_frame = ctk.CTkFrame(self, fg_color=BG_COLOR)
-        self.options_frame.pack(pady=PAD_Y_DEFAULT, fill="x", padx=FRAME_PADX)
+    def _create_header(self, row: int) -> None:
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.grid(row=row, column=0, sticky="ew", padx=OUTER_PAD, pady=(OUTER_PAD, CARD_GAP))
+        header.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(header, text=APP_NAME, font=FONT_TITLE, text_color=TEXT_COLOR).grid(
+            row=0, column=0, sticky="w"
+        )
+        self.version_label = ctk.CTkLabel(
+            header, text="Checking yt-dlp version…", font=FONT_SMALL, text_color=TEXT_MUTED
+        )
+        self.version_label.grid(row=0, column=1, sticky="e")
 
-        self.resolution_frame = ctk.CTkFrame(self.options_frame, fg_color=BG_COLOR)
-        self.resolution_frame.pack(side="left", padx=PAD_X_RES)
+    def _create_url_section(self, row: int) -> None:
+        card = self._make_card(row, "Video link")
+        self.url_entry = self._make_entry(card, self.url_var)
+        self.url_entry.grid(row=1, column=0, sticky="ew", padx=(CARD_PAD, 6))
+        self.paste_btn = self._make_button(card, "Paste", self.paste_url)
+        self.paste_btn.grid(row=1, column=1, padx=(0, 6))
+        self.clear_btn = self._make_button(card, "Clear", self.clear_url)
+        self.clear_btn.grid(row=1, column=2, padx=(0, CARD_PAD))
+        ctk.CTkLabel(
+            card,
+            text="Videos, Shorts, live streams and playlists from youtube.com or youtu.be",
+            font=FONT_SMALL,
+            text_color=TEXT_MUTED,
+        ).grid(row=2, column=0, columnspan=3, sticky="w", padx=CARD_PAD, pady=(2, CARD_PAD - 4))
 
-        self.res_label = ctk.CTkLabel(
-            self.resolution_frame,
-            text="Resolution:",
+    def _create_folder_section(self, row: int) -> None:
+        card = self._make_card(row, "Save to")
+        self.folder_entry = self._make_entry(card, self.folder_var)
+        self.folder_entry.grid(row=1, column=0, sticky="ew", padx=(CARD_PAD, 6), pady=(0, CARD_PAD))
+        self.browse_btn = self._make_button(card, "Browse…", self.browse_folder)
+        self.browse_btn.grid(row=1, column=1, padx=(0, 6), pady=(0, CARD_PAD))
+        self.open_folder_btn = self._make_button(card, "Open", self.open_download_folder)
+        self.open_folder_btn.grid(row=1, column=2, padx=(0, CARD_PAD), pady=(0, CARD_PAD))
+
+    def _create_options_section(self, row: int) -> None:
+        card = self._make_card(row, "Options")
+
+        self.mode_selector = ctk.CTkSegmentedButton(
+            card,
+            values=list(MODES),
+            variable=self.mode_var,
+            command=lambda _value: self._apply_mode(),
+            height=BUTTON_HEIGHT,
             font=FONT,
-            text_color=PRIMARY_COLOR,
+            fg_color=INPUT_BG,
+            selected_color=PRIMARY_COLOR,
+            selected_hover_color=PRIMARY_HOVER,
+            unselected_color=INPUT_BG,
+            unselected_hover_color=SECONDARY_HOVER,
+            text_color=TEXT_COLOR,
+            text_color_disabled=DISABLED_TEXT,
         )
-        self.res_label.pack(side="left", padx=PAD_X_LABEL)
+        self.mode_selector.grid(row=1, column=0, sticky="w", padx=CARD_PAD, pady=(0, 10))
 
-        self.res_dropdown = ctk.CTkOptionMenu(
-            self.resolution_frame,
-            variable=self.resolution_var,
-            values=["2160p", "1440p", "1080p", "720p", "480p", "360p"],
-            fg_color=PRIMARY_COLOR,
-            button_color=PRIMARY_COLOR,
-            button_hover_color=HOVER_COLOR,
-            text_color=BG_COLOR,
-            font=FONT,
+        selects = ctk.CTkFrame(card, fg_color="transparent")
+        selects.grid(row=2, column=0, sticky="w", padx=CARD_PAD, pady=(0, 10))
+        self.res_dropdown = self._labelled_menu(
+            selects, 0, "Quality", self.resolution_var, RESOLUTIONS
         )
-        self.res_dropdown.pack(side="left", padx=PAD_X_DEFAULT)
-
-        self.audio_frame = ctk.CTkFrame(self.options_frame, fg_color=BG_COLOR)
-        self.audio_frame.pack(side="left", padx=PAD_X_FRAME)
-
-        self.audio_label = ctk.CTkLabel(
-            self.audio_frame, text="Audio:", font=FONT, text_color=PRIMARY_COLOR
+        self.video_format_dropdown = self._labelled_menu(
+            selects, 1, "Video format", self.video_format_var, VIDEO_FORMATS
         )
-        self.audio_label.pack(side="left", padx=PAD_X_LABEL)
-
-        self.audio_dropdown = ctk.CTkOptionMenu(
-            self.audio_frame,
-            variable=self.audio_var,
-            values=["None", "mp3", "m4a", "wav"],
-            fg_color=PRIMARY_COLOR,
-            button_color=PRIMARY_COLOR,
-            button_hover_color=HOVER_COLOR,
-            text_color=BG_COLOR,
-            font=FONT,
+        self.audio_dropdown = self._labelled_menu(
+            selects, 2, "Audio format", self.audio_var, AUDIO_FORMATS
         )
-        self.audio_dropdown.pack(side="left", padx=PAD_X_DEFAULT)
 
-        self.format_frame = ctk.CTkFrame(self.options_frame, fg_color=BG_COLOR)
-        self.format_frame.pack(side="left", padx=PAD_X_FRAME)
-
-        self.video_format_label = ctk.CTkLabel(
-            self.format_frame,
-            text="Format:",
-            font=FONT,
-            text_color=PRIMARY_COLOR,
+        checks = ctk.CTkFrame(card, fg_color="transparent")
+        checks.grid(row=3, column=0, sticky="w", padx=CARD_PAD, pady=(0, CARD_PAD))
+        self.playlist_checkbox = self._make_checkbox(
+            checks, "Download entire playlist", self.playlist_var
         )
-        self.video_format_label.pack(side="left", padx=PAD_X_LABEL)
-
-        self.video_format_dropdown = ctk.CTkOptionMenu(
-            self.format_frame,
-            variable=self.video_format_var,
-            values=["mp4", "mkv", "webm", "mov", "avi", "flv"],
-            fg_color=PRIMARY_COLOR,
-            button_color=PRIMARY_COLOR,
-            button_hover_color=HOVER_COLOR,
-            text_color=BG_COLOR,
-            font=FONT,
+        self.playlist_checkbox.grid(row=0, column=0, sticky="w", padx=(0, 20))
+        self.ssl_checkbox = self._make_checkbox(
+            checks, "Skip SSL certificate check (insecure)", self.ssl_bypass_var
         )
-        self.video_format_dropdown.pack(side="left", padx=PAD_X_DEFAULT)
+        self.ssl_checkbox.grid(row=0, column=1, sticky="w")
 
-    def _create_checkboxes(self) -> None:
-        self.ssl_frame = ctk.CTkFrame(self, fg_color=BG_COLOR)
-        self.ssl_frame.pack(pady=PAD_Y_SSL)
-
-        self.ssl_checkbox = ctk.CTkCheckBox(
-            self.ssl_frame,
-            text="Bypass SSL verification (not recommended)",
-            variable=self.ssl_bypass_var,
-            text_color=PRIMARY_COLOR,
-            font=FONT,
-            fg_color=BG_COLOR,
-            border_color=PRIMARY_COLOR,
+    def _labelled_menu(
+        self,
+        parent: Any,
+        column: int,
+        label: str,
+        variable: tk.StringVar,
+        values: tuple[str, ...],
+    ) -> ctk.CTkOptionMenu:
+        ctk.CTkLabel(parent, text=label, font=FONT_SMALL, text_color=TEXT_MUTED).grid(
+            row=0, column=column, sticky="w", padx=(0, 16)
         )
-        self.ssl_checkbox.pack(side="left", padx=PAD_X_SSL)
+        menu = self._make_option_menu(parent, variable, values)
+        menu.grid(row=1, column=column, sticky="w", padx=(0, 16))
+        return menu
 
-        self.playlist_checkbox = ctk.CTkCheckBox(
-            self.ssl_frame,
-            text="Download entire playlist",
-            variable=self.playlist_var,
-            text_color=PRIMARY_COLOR,
-            font=FONT,
-            fg_color=BG_COLOR,
-            border_color=PRIMARY_COLOR,
-        )
-        self.playlist_checkbox.pack(side="left", padx=PAD_X_SSL)
+    def _create_action_section(self, row: int) -> None:
+        section = ctk.CTkFrame(self, fg_color="transparent")
+        section.grid(row=row, column=0, sticky="ew", padx=OUTER_PAD, pady=(4, 0))
+        section.grid_columnconfigure(0, weight=1)
 
-    def _create_update_button(self) -> None:
-        self.update_btn = ctk.CTkButton(
-            self,
-            text="Update yt-dlp",
-            command=self.do_update,
-            width=BUTTON_WIDTH_UPDATE,
-            height=BUTTON_HEIGHT_SMALL,
-            fg_color=UPDATE_BTN_COLOR,
-            text_color=PRIMARY_COLOR,
-            font=FONT,
-        )
-        self.update_btn.pack(pady=PAD_Y_UPDATE)
-
-    def _create_action_buttons(self) -> None:
-        self.button_frame = ctk.CTkFrame(self, fg_color=BG_COLOR)
-        self.button_frame.pack(pady=PAD_Y_BUTTON)
-
+        buttons = ctk.CTkFrame(section, fg_color="transparent")
+        buttons.grid(row=0, column=0, columnspan=2, pady=(0, 12))
         self.download_btn = ctk.CTkButton(
-            self.button_frame,
-            text="Start Download",
+            buttons,
+            text="Download",
             command=self.start_download,
             width=BUTTON_WIDTH_DOWNLOAD,
             height=BUTTON_HEIGHT_LARGE,
+            font=FONT_BUTTON_LARGE,
             fg_color=PRIMARY_COLOR,
-            text_color=BG_COLOR,
-            font=FONT_BOLD,
+            hover_color=PRIMARY_HOVER,
+            text_color=PRIMARY_TEXT,
+            text_color_disabled=DISABLED_TEXT,
         )
-        self.download_btn.pack(side="left", padx=PAD_X_BUTTON)
-
+        self.download_btn.grid(row=0, column=0, padx=6)
         self.cancel_btn = ctk.CTkButton(
-            self.button_frame,
+            buttons,
             text="Cancel",
             command=self.cancel_download,
             width=BUTTON_WIDTH_CANCEL,
             height=BUTTON_HEIGHT_LARGE,
-            fg_color=CANCEL_BTN_COLOR,
-            text_color=CANCEL_BTN_TEXT_COLOR,
-            font=FONT_BOLD,
+            font=FONT_BUTTON_LARGE,
+            fg_color=SECONDARY_BTN,
+            hover_color=DANGER_HOVER,
+            text_color=TEXT_COLOR,
+            text_color_disabled=DISABLED_TEXT,
             state="disabled",
         )
-        self.cancel_btn.pack(side="left", padx=PAD_X_BUTTON)
+        self.cancel_btn.grid(row=0, column=1, padx=6)
 
-    def _create_status_section(self) -> None:
         self.progress_bar = ctk.CTkProgressBar(
-            self,
-            width=PROGRESS_BAR_WIDTH,
+            section,
             height=PROGRESS_BAR_HEIGHT,
-            fg_color=BG_COLOR,
-            progress_color=PRIMARY_COLOR,
+            fg_color=INPUT_BG,
+            progress_color=INPUT_BG,
+            corner_radius=PROGRESS_BAR_HEIGHT // 2,
         )
         self.progress_bar.set(0)
-        self.progress_bar.pack(pady=PAD_Y_PROGRESS)
+        self.progress_bar.grid(row=1, column=0, sticky="ew")
+        self.percent_label = ctk.CTkLabel(
+            section, text="", width=48, font=FONT_BOLD, text_color=TEXT_COLOR, anchor="e"
+        )
+        self.percent_label.grid(row=1, column=1, sticky="e", padx=(10, 0))
 
         self.status_label = ctk.CTkLabel(
-            self,
-            text="Ready",
+            section,
+            text="Paste a link and press Enter to start.",
             wraplength=WRAP_LENGTH,
+            justify="left",
+            anchor="w",
             font=FONT,
-            text_color=PRIMARY_COLOR,
+            text_color=TEXT_MUTED,
         )
-        self.status_label.pack(pady=PAD_Y_STATUS)
+        self.status_label.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
 
-    # ── Version check ──────────────────────────────────────────────────────────
+    def _create_footer(self, row: int) -> None:
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.grid(row=row, column=0, sticky="ew", padx=OUTER_PAD, pady=(CARD_GAP, OUTER_PAD - 6))
+        footer.grid_columnconfigure(0, weight=1)
+        if self.manager.ffmpeg_dir:
+            ffmpeg_text, ffmpeg_color = "FFmpeg ready", TEXT_MUTED
+        else:
+            ffmpeg_text = "FFmpeg not found: audio conversion and HD merging unavailable"
+            ffmpeg_color = WARNING_COLOR
+        self.ffmpeg_label = ctk.CTkLabel(
+            footer, text=ffmpeg_text, font=FONT_SMALL, text_color=ffmpeg_color
+        )
+        self.ffmpeg_label.grid(row=0, column=0, sticky="w")
+        self.update_btn = self._make_button(footer, "Update yt-dlp", self.do_update)
+        self.update_btn.configure(width=130, height=28, font=FONT_SMALL)
+        self.update_btn.grid(row=0, column=1, sticky="e")
+
+    def _bind_shortcuts(self) -> None:
+        self.url_entry.bind("<Return>", lambda _e: self.start_download())
+        self.folder_entry.bind("<Return>", lambda _e: self.start_download())
+        self.bind("<Escape>", lambda _e: self.cancel_download())
+
+    # ── UI state helpers ───────────────────────────────────────────────────────
+
+    def _input_widgets(self) -> tuple[Any, ...]:
+        return (
+            self.url_entry,
+            self.paste_btn,
+            self.clear_btn,
+            self.folder_entry,
+            self.browse_btn,
+            self.mode_selector,
+            self.res_dropdown,
+            self.video_format_dropdown,
+            self.audio_dropdown,
+            self.playlist_checkbox,
+            self.ssl_checkbox,
+        )
+
+    def _apply_mode(self) -> None:
+        """Enable only the dropdowns relevant to the selected Video/Audio mode."""
+        audio_only = self.mode_var.get() == MODE_AUDIO
+        self.res_dropdown.configure(state="disabled" if audio_only else "normal")
+        self.video_format_dropdown.configure(state="disabled" if audio_only else "normal")
+        self.audio_dropdown.configure(state="normal" if audio_only else "disabled")
+
+    def _set_busy(self, busy: bool) -> None:
+        """Lock the form while a download runs so options can't drift mid-download."""
+        self._busy = busy
+        state = "disabled" if busy else "normal"
+        for widget in self._input_widgets():
+            widget.configure(state=state)
+        if not busy:
+            self._apply_mode()
+        self.download_btn.configure(
+            state="disabled" if busy or self._updating else "normal",
+            text="Downloading…" if busy else "Download",
+        )
+        self._set_cancel_enabled(busy)
+        self.update_btn.configure(state="disabled" if busy or self._updating else "normal")
+
+    def _set_cancel_enabled(self, enabled: bool) -> None:
+        # A disabled red button still reads as "clickable"; grey it out instead.
+        self.cancel_btn.configure(
+            state="normal" if enabled else "disabled",
+            fg_color=DANGER_COLOR if enabled else SECONDARY_BTN,
+        )
+
+    def _set_status(self, text: str, kind: str = "info") -> None:
+        self.status_label.configure(text=text, text_color=STATUS_COLORS.get(kind, TEXT_MUTED))
+
+    def _set_progress(self, fraction: float | None) -> None:
+        if fraction is None:
+            return
+        # CTk draws a rounded cap even at 0%, so hide the fill colour until there's progress.
+        self.progress_bar.configure(progress_color=PRIMARY_COLOR if fraction > 0 else INPUT_BG)
+        self.progress_bar.set(fraction)
+        self.percent_label.configure(text=f"{fraction * 100:.0f}%")
+
+    def _reset_progress(self) -> None:
+        self.progress_bar.configure(progress_color=INPUT_BG)
+        self.progress_bar.set(0)
+        self.percent_label.configure(text="")
+
+    def _show_input_error(self, widget: Any, message: str) -> None:
+        widget.configure(border_color=ERROR_COLOR)
+        widget.focus_set()
+        self._set_status(message, "error")
+
+    def _clear_input_errors(self) -> None:
+        self.url_entry.configure(border_color=BORDER_COLOR)
+        self.folder_entry.configure(border_color=BORDER_COLOR)
+
+    # ── Cross-thread plumbing ──────────────────────────────────────────────────
+
+    def _post(self, callback: UICallback) -> None:
+        """Schedule *callback* on the Tk thread. Safe to call from any thread."""
+        if not self._closing:
+            self._ui_queue.put(callback)
+
+    def _drain_ui_queue(self) -> None:
+        while True:
+            try:
+                callback = self._ui_queue.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                callback()
+            except tk.TclError:
+                logger.debug("Ignoring UI update for a destroyed widget", exc_info=True)
+
+    def _poll_ui_queue(self) -> None:
+        if self._closing:
+            return
+        self._drain_ui_queue()
+        self.after(UI_POLL_MS, self._poll_ui_queue)
+
+    # ── Settings / lifecycle ───────────────────────────────────────────────────
+
+    def _current_settings(self) -> Settings:
+        return Settings(
+            folder=self.folder_var.get().strip(),
+            mode=self.mode_var.get(),
+            resolution=self.resolution_var.get(),
+            video_format=self.video_format_var.get(),
+            audio_format=self.audio_var.get(),
+            playlist=bool(self.playlist_var.get()),
+        )
+
+    def _save_settings(self) -> None:
+        save_settings(self._current_settings(), self._settings_path)
+
+    def _on_close(self) -> None:
+        """Confirm before abandoning a running download, then shut down cleanly."""
+        if self._busy:
+            if not messagebox.askyesno(
+                "Quit?",
+                "A download is still running.\n\nCancel it and quit?",
+                parent=self,
+            ):
+                return
+            self.manager.cancel()
+        self._save_settings()
+        self._closing = True
+        self.destroy()
+
+    # ── Version check / update ─────────────────────────────────────────────────
 
     def _check_version_worker(self) -> None:
-        current: Optional[str] = get_current_version()
-        latest: Optional[str] = fetch_latest_version()
-        self.after(0, lambda: self._on_version_check(current, latest))
+        current = get_current_version()
+        latest = fetch_latest_version()
+        self._post(lambda: self._on_version_check(current, latest))
 
-    def _on_version_check(
-        self, current: Optional[str], latest: Optional[str]
-    ) -> None:
+    def _on_version_check(self, current: str | None, latest: str | None) -> None:
         if current is None:
-            self.status_label.configure(text="Could not detect yt-dlp version")
-            return
-        if latest and latest != current:
-            self.status_label.configure(
-                text=f"Update available: {current} to {latest}"
+            self.version_label.configure(text="yt-dlp not detected", text_color=ERROR_COLOR)
+        elif is_newer_version(latest, current):
+            self.version_label.configure(
+                text=f"yt-dlp {current} · update available: {latest}",
+                text_color=WARNING_COLOR,
+            )
+            self.update_btn.configure(
+                text="Update now",
+                fg_color=PRIMARY_COLOR,
+                hover_color=PRIMARY_HOVER,
+                text_color=PRIMARY_TEXT,
             )
         else:
-            self.status_label.configure(text="yt-dlp is up to date")
+            self.version_label.configure(
+                text=f"yt-dlp {current} · up to date", text_color=TEXT_MUTED
+            )
 
     def do_update(self) -> None:
-        self.status_label.configure(text="Updating yt-dlp...")
+        """Upgrade yt-dlp in the background. Not allowed during a download."""
+        if self._busy or self._updating:
+            return
+        self._updating = True
         self.update_btn.configure(state="disabled")
+        self.download_btn.configure(state="disabled")
+        self._set_status("Updating yt-dlp… this can take a minute.")
         threading.Thread(target=self._update_thread, daemon=True).start()
 
     def _update_thread(self) -> None:
-        result: str = update_yt_dlp()
-        self.after(0, lambda: self._on_update_result(result))
+        result = update_yt_dlp()
+        self._post(lambda: self._on_update_result(result))
 
     def _on_update_result(self, message: str) -> None:
-        self.status_label.configure(text=message)
+        self._updating = False
         self.update_btn.configure(state="normal")
+        self.download_btn.configure(state="normal")
+        self._set_status(message, "success" if "successful" in message.lower() else "error")
+
+    # ── Small actions ──────────────────────────────────────────────────────────
+
+    def browse_folder(self) -> None:
+        """Let the user pick the destination folder."""
+        current = resolve_folder(self.folder_var.get() or str(Path.home()))
+        folder_selected: str = filedialog.askdirectory(
+            initialdir=str(current) if current.is_dir() else str(Path.home()),
+            title="Choose where to save downloads",
+        )
+        if folder_selected:
+            self.folder_var.set(folder_selected)
+            self.folder_entry.configure(border_color=BORDER_COLOR)
+
+    def open_download_folder(self) -> None:
+        """Reveal the destination folder in the system file manager."""
+        try:
+            open_folder(resolve_folder(self.folder_var.get()))
+        except OSError as e:
+            self._set_status(f"Couldn't open folder: {e}", "error")
+
+    def paste_url(self) -> None:
+        """Replace the URL field with the clipboard contents."""
+        try:
+            text: str = self.clipboard_get()
+        except tk.TclError:
+            self._set_status("Clipboard is empty.", "warning")
+            return
+        self.url_var.set(text.strip())
+        self.url_entry.configure(border_color=BORDER_COLOR)
+        self.url_entry.focus_set()
+
+    def clear_url(self) -> None:
+        """Empty the URL field."""
+        self.url_var.set("")
+        self.url_entry.configure(border_color=BORDER_COLOR)
+        self.url_entry.focus_set()
 
     # ── Download flow ──────────────────────────────────────────────────────────
 
-    def browse_folder(self) -> None:
-        folder_selected: str = filedialog.askdirectory()
-        if folder_selected:
-            self.folder_var.set(folder_selected)
+    def _prepare_folder(self) -> str | None:
+        """Validate (and optionally create) the destination. Returns it, or None to abort."""
+        raw = self.folder_var.get().strip()
+        try:
+            validate_folder(raw)
+        except FolderNotFoundError:
+            path = resolve_folder(raw)
+            if not messagebox.askyesno(
+                "Create Folder?", f"The folder '{path}' does not exist.\n\nCreate it?"
+            ):
+                self._set_status("Choose an existing folder to save to.", "warning")
+                return None
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                messagebox.showerror("Error", f"Couldn't create the folder:\n{e}")
+                return None
+            logger.info("Created folder: %s", path)
+            if not os.access(path, os.W_OK):
+                messagebox.showerror("Error", f"Created folder '{path}' but it is not writable.")
+                return None
+        except ValidationError as e:
+            self._show_input_error(self.folder_entry, str(e))
+            return None
+        return str(resolve_folder(raw))
 
     def start_download(self) -> None:
-        if self.manager.is_downloading:
-            logger.warning("Download already in progress.")
+        """Validate the form and launch the download on a worker thread."""
+        if self._busy or self._updating or self.manager.is_downloading:
             return
 
-        url: str = self.url_var.get().strip()
-        folder: str = self.folder_var.get().strip()
-        resolution: str = self.resolution_var.get()
-        audio_format: str = self.audio_var.get()
-        video_format: str = self.video_format_var.get()
-        ssl_bypass: bool = self.ssl_bypass_var.get()
-        playlist: bool = self.playlist_var.get()
-
+        self._clear_input_errors()
+        url = self.url_var.get().strip()
         try:
             validate_url(url)
         except ValidationError as e:
-            messagebox.showerror("Error", str(e))
+            self._show_input_error(self.url_entry, str(e))
             return
 
-        try:
-            validate_folder(folder)
-        except FolderNotFoundError:
-            response = messagebox.askyesno(
-                "Folder Not Found",
-                f"The folder '{folder}' does not exist.\n"
-                "Would you like to create it?",
-            )
-            if response:
-                try:
-                    Path(folder).mkdir(parents=True, exist_ok=True)
-                    logger.info("Created folder: %s", folder)
-                    if not os.access(folder, os.W_OK):
-                        messagebox.showerror(
-                            "Error",
-                            f"Created folder '{folder}' but it is not writable.",
-                        )
-                        return
-                except OSError as e:
-                    messagebox.showerror("Error", f"Failed to create folder: {e}")
-                    return
-            else:
-                messagebox.showerror("Error", "Folder does not exist.")
-                return
-        except ValidationError as e:
-            messagebox.showerror("Error", str(e))
+        folder = self._prepare_folder()
+        if folder is None:
             return
 
+        audio_only = self.mode_var.get() == MODE_AUDIO
         if not self.manager.ffmpeg_dir:
-            messagebox.showwarning(
-                "FFmpeg Not Found",
-                "ffmpeg was not found. "
-                "Video merging and audio extraction may fail.",
-            )
+            if audio_only:
+                messagebox.showerror(
+                    "FFmpeg Required",
+                    "Audio-only downloads need FFmpeg to convert the audio.\n\n"
+                    "Install FFmpeg (or place it in the bundled folder) and restart.",
+                )
+                return
+            if not self._ffmpeg_warned:
+                self._ffmpeg_warned = True
+                messagebox.showwarning(
+                    "FFmpeg Not Found",
+                    "FFmpeg was not found, so video and audio can't be merged.\n\n"
+                    "The download will use a single combined file, which is "
+                    "usually limited to lower quality.",
+                )
 
-        self.manager.reset()
-        self.status_label.configure(text="Downloading...")
-        self.download_btn.configure(state="disabled")
-        self.cancel_btn.configure(state="normal")
-        self.progress_bar.set(0)
+        playlist = bool(self.playlist_var.get())
+        if is_playlist_url(url) and not playlist:
+            if not messagebox.askyesno(
+                "Playlist Link",
+                "This link points to a playlist.\n\nDownload every video in it?",
+            ):
+                self._set_status("Download not started.", "warning")
+                return
+            playlist = True
+            self.playlist_var.set(True)
 
-        threading.Thread(
-            target=self._run_download,
-            args=(url, folder, resolution, audio_format, video_format, ssl_bypass, playlist),
-            daemon=True,
-        ).start()
-
-    def _run_download(
-        self,
-        url: str,
-        folder: str,
-        resolution: str,
-        audio_format: str,
-        video_format: str,
-        ssl_bypass: bool,
-        playlist: bool = False,
-    ) -> None:
-        result = self.manager.download(
-            url=url,
+        request = DownloadRequest(
+            url=normalize_url(url),
             folder=folder,
-            resolution=resolution,
-            audio_format=audio_format,
-            video_format=video_format,
-            ssl_bypass=ssl_bypass,
+            resolution=self.resolution_var.get(),
+            audio_format=self.audio_var.get() if audio_only else AUDIO_NONE,
+            video_format=self.video_format_var.get(),
+            ssl_bypass=bool(self.ssl_bypass_var.get()),
             playlist=playlist,
         )
-        self.after(0, lambda r=result: self._on_download_complete(r))
+
+        self._save_settings()
+        self.manager.reset()
+        self._last_progress_post = 0.0
+        self._set_busy(True)
+        self._reset_progress()
+        self._set_status("Fetching video information…")
+
+        threading.Thread(target=self._run_download, args=(request,), daemon=True).start()
+
+    def _run_download(self, request: DownloadRequest) -> None:
+        """Worker-thread body: always reports back, even on unexpected errors."""
+        try:
+            result = self.manager.download(request)
+        except Exception as e:
+            logger.exception("Download worker crashed")
+            result = DownloadResult(False, f"Unexpected error: {e}")
+        self._post(lambda: self._on_download_complete(result))
 
     def cancel_download(self) -> None:
+        """Ask the running download to stop."""
+        if not self._busy:
+            return
         self.manager.cancel()
-        self.status_label.configure(text="Cancelling...")
+        self._set_cancel_enabled(False)
+        self._set_status("Cancelling…", "warning")
 
     def _on_progress_hook(self, data: dict[str, Any]) -> None:
-        status: str = data.get("status", "")
-
+        """Runs on the worker thread: throttle, then hand off to the Tk thread."""
+        status = data.get("status")
         if status == "downloading":
-            percent: float = self.manager.calculate_progress(data)
-            self.after(0, lambda p=percent: self.progress_bar.set(p))
-            eta: str = format_eta(data)
-            self.after(
-                0,
-                lambda d=data, e=eta: self.status_label.configure(
-                    text=(
-                        f"Downloading... {d.get('_percent_str', '0%')} "
-                        f"(ETA: {e})"
-                    )
-                ),
-            )
+            now = time.monotonic()
+            if now - self._last_progress_post < PROGRESS_THROTTLE_S:
+                return
+            self._last_progress_post = now
+            update = describe_progress(data)
+            self._post(lambda: self._render_progress(update))
         elif status == "finished":
-            self.after(0, lambda: self.progress_bar.set(1))
-            self.after(
-                0,
-                lambda: self.status_label.configure(text="Processing..."),
-            )
+            self._last_progress_post = 0.0
+            done = ProgressUpdate(1.0, "Download finished · preparing file…")
+            self._post(lambda: self._render_progress(done))
+        elif status == "processing":
+            processing = ProgressUpdate(None, describe_postprocessor(data.get("postprocessor")))
+            self._post(lambda: self._render_progress(processing))
         elif status == "error":
-            self.after(
-                0,
-                lambda: self.status_label.configure(
-                    text="Error during download"
-                ),
-            )
+            self._post(lambda: self._set_status("Error during download", "error"))
+
+    def _render_progress(self, update: ProgressUpdate) -> None:
+        if not self._busy or self.manager.cancel_event.is_set():
+            return  # stale update after completion, or user already cancelled
+        self._set_progress(update.fraction)
+        self._set_status(update.text)
 
     def _on_download_complete(self, result: DownloadResult) -> None:
+        self._set_busy(False)
         if result.success:
-            self.progress_bar.set(1)
+            self._set_progress(1.0)
+            if result.filepath:
+                self._set_status(f"Saved: {Path(result.filepath).name}", "success")
+            else:
+                self._set_status(result.message, "success")
+        elif result.cancelled:
+            self._reset_progress()
+            self._set_status(result.message, "warning")
         else:
-            self.progress_bar.set(0)
+            self._reset_progress()
+            self._set_status(result.message, "error")
             messagebox.showerror("Download Failed", result.message)
-        self.status_label.configure(text=result.message)
-        self.download_btn.configure(state="normal")
-        self.cancel_btn.configure(state="disabled")
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        handlers=[logging.StreamHandler(sys.stdout)],
-    )
-
+    """Entry point for ``python -m yt_dlp_script`` and the console script."""
+    configure_logging(LOG_FILE)
     ctk.set_appearance_mode("Dark")
     ctk.set_default_color_theme("dark-blue")
-
     app = YTDLPDownloader()
     app.mainloop()

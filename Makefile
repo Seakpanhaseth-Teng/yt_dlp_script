@@ -16,7 +16,7 @@ lint:
 	ruff check src/ tests/
 
 typecheck:
-	mypy src/
+	mypy src/ tests/
 
 format:
 	ruff format src/ tests/

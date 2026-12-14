@@ -1,72 +1,102 @@
+"""Application-wide constants: theme, layout, download defaults and paths."""
+
 import os
+import sys
 from pathlib import Path
 
-VERSION: str = "1.0.0"
+VERSION: str = "1.1.0"
+APP_NAME: str = "YouTube Downloader"
 
-# Colors
+# ── Theme ──────────────────────────────────────────────────────────────────────
+WINDOW_BG: str = "#111318"
+CARD_BG: str = "#1A1D24"
+BORDER_COLOR: str = "#2A2F3A"
+INPUT_BG: str = "#12151B"
 PRIMARY_COLOR: str = "#1AABFF"
-BG_COLOR: str = "#000000"
-HOVER_COLOR: str = "#B20000"
-UPDATE_BTN_COLOR: str = "#444444"
-CANCEL_BTN_COLOR: str = "#CC3333"
-CANCEL_BTN_TEXT_COLOR: str = "#FFFFFF"
+PRIMARY_HOVER: str = "#1590D6"
+PRIMARY_TEXT: str = "#06121C"
+SECONDARY_BTN: str = "#2A2F3A"
+SECONDARY_HOVER: str = "#353B48"
+DANGER_COLOR: str = "#D64545"
+DANGER_HOVER: str = "#B33939"
+TEXT_COLOR: str = "#E6E9EF"
+TEXT_MUTED: str = "#8B93A1"
+SUCCESS_COLOR: str = "#3DD68C"
+WARNING_COLOR: str = "#F5B841"
+ERROR_COLOR: str = "#FF6B6B"
+DISABLED_TEXT: str = "#5C6370"
 
-# Dimensions
-WINDOW_GEOMETRY: str = "550x520"
-WINDOW_RESIZABLE: tuple[bool, bool] = (True, True)
-ENTRY_WIDTH_MAIN: int = 450
-ENTRY_WIDTH_FOLDER: int = 280
-BUTTON_WIDTH_DOWNLOAD: int = 200
+# ── Layout ─────────────────────────────────────────────────────────────────────
+WINDOW_GEOMETRY: str = "700x720"
+WINDOW_MIN_SIZE: tuple[int, int] = (620, 700)
+OUTER_PAD: int = 20
+CARD_PAD: int = 14
+CARD_GAP: int = 10
+CORNER_RADIUS: int = 10
+BUTTON_HEIGHT: int = 34
+BUTTON_HEIGHT_LARGE: int = 42
+BUTTON_WIDTH_SMALL: int = 80
+BUTTON_WIDTH_DOWNLOAD: int = 220
 BUTTON_WIDTH_CANCEL: int = 120
-BUTTON_WIDTH_UPDATE: int = 200
-BUTTON_HEIGHT_SMALL: int = 30
-BUTTON_HEIGHT_LARGE: int = 40
-PROGRESS_BAR_HEIGHT: int = 20
-PROGRESS_BAR_WIDTH: int = 450
-WRAP_LENGTH: int = 450
-FRAME_PADX: int = 40
+PROGRESS_BAR_HEIGHT: int = 12
+WRAP_LENGTH: int = 560
 
-# Padding presets
-PAD_Y_TOP: tuple[int, int] = (20, 5)
-PAD_Y_DEFAULT: int = 5
-PAD_Y_BUTTON: tuple[int, int] = (10, 10)
-PAD_Y_PROGRESS: tuple[int, int] = (0, 5)
-PAD_Y_STATUS: tuple[int, int] = (0, 10)
-PAD_Y_SSL: tuple[int, int] = (5, 5)
-PAD_Y_UPDATE: tuple[int, int] = (5, 10)
-PAD_X_DEFAULT: int = 5
-PAD_X_LABEL: tuple[int, int] = (10, 5)
-PAD_X_FRAME: int = 10
-PAD_X_RES: int = 5
-PAD_X_BROWSE: int = 5
-PAD_X_SSL: int = 10
-PAD_X_BUTTON: int = 10
-
-# Fonts
+# ── Fonts ──────────────────────────────────────────────────────────────────────
 FONT_NAME: str = "Segoe UI"
-FONT_SIZE: int = 13
-FONT_BOLD_SIZE: int = 15
-FONT: tuple[str, int] = (FONT_NAME, FONT_SIZE)
-FONT_BOLD: tuple[str, int, str] = (FONT_NAME, FONT_BOLD_SIZE, "bold")
+FONT: tuple[str, int] = (FONT_NAME, 13)
+FONT_SMALL: tuple[str, int] = (FONT_NAME, 11)
+FONT_BOLD: tuple[str, int, str] = (FONT_NAME, 13, "bold")
+FONT_TITLE: tuple[str, int, str] = (FONT_NAME, 20, "bold")
+FONT_BUTTON_LARGE: tuple[str, int, str] = (FONT_NAME, 15, "bold")
 
-# Timeouts
+# ── Timing ─────────────────────────────────────────────────────────────────────
 PIP_TIMEOUT: int = 300
 PYPI_TIMEOUT: int = 5
+UI_POLL_MS: int = 50
+PROGRESS_THROTTLE_S: float = 0.1
 
-# Download settings
+# ── Download options ───────────────────────────────────────────────────────────
+MODE_VIDEO: str = "Video"
+MODE_AUDIO: str = "Audio only"
+MODES: tuple[str, ...] = (MODE_VIDEO, MODE_AUDIO)
+
+RESOLUTION_BEST: str = "Best"
+RESOLUTIONS: tuple[str, ...] = (
+    RESOLUTION_BEST,
+    "2160p",
+    "1440p",
+    "1080p",
+    "720p",
+    "480p",
+    "360p",
+)
+VIDEO_FORMATS: tuple[str, ...] = ("mp4", "mkv", "webm", "mov", "avi", "flv")
+AUDIO_FORMATS: tuple[str, ...] = ("mp3", "m4a", "opus", "flac", "wav")
+AUDIO_NONE: str = "None"
+
+DEFAULT_MODE: str = MODE_VIDEO
 DEFAULT_RESOLUTION: str = "1080p"
-DEFAULT_AUDIO: str = "None"
 DEFAULT_VIDEO_FORMAT: str = "mp4"
+DEFAULT_AUDIO_FORMAT: str = "mp3"
 DEFAULT_AUDIO_QUALITY: str = "192"
+PLAYLIST_DEFAULT: bool = False
 MAX_RETRIES: int = 5
 MAX_FRAGMENT_RETRIES: int = 5
-NO_PLAYLIST: bool = True
-PLAYLIST_DEFAULT: bool = False
+MAX_ERROR_LENGTH: int = 300
 
-# URLs
+# ── URLs ───────────────────────────────────────────────────────────────────────
 PYPI_API_URL: str = "https://pypi.org/pypi/yt-dlp/json"
 
-# FFmpeg
-FFMPEG_EXECUTABLE: str = os.environ.get("YTDLP_FFMPEG_EXECUTABLE", "ffmpeg.exe")
+# ── Paths ──────────────────────────────────────────────────────────────────────
+FFMPEG_EXECUTABLE: str = os.environ.get(
+    "YTDLP_FFMPEG_EXECUTABLE", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+)
 _SCRIPT_DIR: Path = Path(__file__).resolve().parent
-PROJECT_ROOT: Path = _SCRIPT_DIR.parent.parent
+# When frozen by PyInstaller, bundled data lives under sys._MEIPASS.
+PROJECT_ROOT: Path = Path(getattr(sys, "_MEIPASS", _SCRIPT_DIR.parent.parent))
+DEFAULT_DOWNLOAD_DIR: Path = Path.home() / "Downloads"
+APP_DATA_DIR: Path = Path(os.environ.get("YTDLP_SCRIPT_HOME", str(Path.home() / ".yt_dlp_script")))
+SETTINGS_FILE: Path = APP_DATA_DIR / "settings.json"
+LOG_FILE: Path = APP_DATA_DIR / "yt_dlp_script.log"
+LOG_MAX_BYTES: int = 1_000_000
+LOG_BACKUP_COUNT: int = 3
