@@ -1,2 +1,3 @@
-customtkinter>=5.2,<7.0
-yt-dlp>=2024.0,<2026.0
+customtkinter>=5.2,<6.0
+# No upper bound: yt-dlp must stay current to keep up with YouTube changes.
+yt-dlp>=2024.0

@@ -34,7 +34,7 @@ jobs:
         run: ruff format --check src/ tests/
 
       - name: Type check with mypy
-        run: mypy src/
+        run: mypy src/ tests/
 
       - name: Test with pytest
         run: pytest -v --cov=yt_dlp_script --cov-report=xml
@@ -42,5 +42,5 @@ jobs:
       - name: Upload coverage reports
         uses: codecov/codecov-action@v4
         with:
-          file: ./coverage.xml
+          files: ./coverage.xml
           fail_ci_if_error: false

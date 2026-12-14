@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yt-dlp-script"
-version = "1.0.0"
+version = "1.1.0"
 description = "A modern GUI application for downloading YouTube videos and audio"
 readme = "README.md"
 license = {text = "MIT"}
@@ -13,7 +13,7 @@ authors = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "customtkinter>=5.2",
+    "customtkinter>=5.2,<6.0",
     "yt-dlp>=2024.0",
 ]
 
@@ -37,6 +37,9 @@ quote-style = "double"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["D"]
