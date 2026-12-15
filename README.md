@@ -22,7 +22,9 @@ CustomTkinter and yt-dlp.
   network problems and more are explained in plain language
 - **Remembers your choices** – folder, mode, quality and formats persist between sessions
 - **Download history log** – every download is recorded in a rotating log file
-- **One-click yt-dlp updates** – with an "update available" indicator
+- **Automatic yt-dlp updates** – every launch checks PyPI and installs a newer yt-dlp before the
+  window opens, so YouTube changes don't break downloads (a manual *Update now* button remains
+  as a fallback)
 - **Safe shutdown** – closing during a download asks for confirmation first
 
 ## Prerequisites
@@ -95,6 +97,15 @@ Pasting a pure playlist link (`/playlist?list=…`) asks before downloading ever
 Set `YTDLP_SCRIPT_HOME` to store them elsewhere, and `YTDLP_FFMPEG_EXECUTABLE` to change the
 FFmpeg executable name.
 
+### Automatic updates
+
+Each time the app opens, a small splash window checks PyPI for a newer yt-dlp and installs it
+with pip before the main window appears. This takes about half a second when nothing has changed,
+and a few seconds when an update is installed. Inside a virtual environment yt-dlp is upgraded
+there; otherwise it is installed for the current user only (`pip install --user`), so no admin
+rights are needed. If you're offline or the update fails, the app opens anyway with the installed
+version and says so. Set `YTDLP_SCRIPT_NO_AUTO_UPDATE=1` to skip the check.
+
 ## Project Structure
 
 ```
@@ -103,8 +114,10 @@ src/yt_dlp_script/
 ├── __main__.py      # `python -m yt_dlp_script`
 ├── config.py        # Theme, layout, option lists, paths
 ├── exceptions.py    # Custom exception hierarchy
+├── launcher.py      # Entry point: update splash, then opens the main window
+├── updater.py       # yt-dlp version check + pip upgrade (never imports yt_dlp)
 ├── settings.py      # Load/save user preferences (validated, atomic writes)
-├── utils.py         # Validation, FFmpeg, versions, formatting, logging, OS helpers
+├── utils.py         # Validation, FFmpeg, formatting, logging, OS helpers
 ├── downloader.py    # DownloadManager + pure helpers (format selection, progress, errors)
 └── gui.py           # YTDLPDownloader – CustomTkinter window
 tests/               # pytest suite, runs headless (widgets are mocked)
@@ -117,6 +130,9 @@ tests/               # pytest suite, runs headless (widgets are mocked)
 - yt-dlp runs on a worker thread. Workers never touch Tk widgets: they post callbacks to a queue
   that the Tk main loop drains, which avoids cross-thread Tk errors and crashes on window close.
 - Progress updates are throttled to ~10/s to keep the UI responsive.
+- The auto-update must run before `yt_dlp` is imported, otherwise the new version would only load
+  after a restart. `launcher`, `updater`, `utils` and `exceptions` therefore never import
+  `yt_dlp`; a test enforces this.
 
 ## Development
 
@@ -143,7 +159,7 @@ pre-commit install              # run checks on every commit
 | Message                                   | What to do                                                    |
 |-------------------------------------------|---------------------------------------------------------------|
 | *Rate limited by YouTube*                 | Wait a few minutes and try again                              |
-| *Confirm you're not a bot*                | Wait, then update yt-dlp with the button in the footer        |
+| *Confirm you're not a bot*                | Wait a while, then reopen the app (it updates yt-dlp on launch) |
 | *Video unavailable in your region*        | The uploader geo-blocked it; a VPN/proxy may help             |
 | *Selected quality/format isn't available* | Choose *Best* or a lower resolution                           |
 | *FFmpeg not found*                        | Restore the bundled folder or install FFmpeg system-wide      |

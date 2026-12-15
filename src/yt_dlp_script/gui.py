@@ -42,7 +42,6 @@ from yt_dlp_script.config import (
     FONT_SMALL,
     FONT_TITLE,
     INPUT_BG,
-    LOG_FILE,
     MODE_AUDIO,
     MODES,
     OUTER_PAD,
@@ -76,16 +75,18 @@ from yt_dlp_script.downloader import (
 )
 from yt_dlp_script.exceptions import FolderNotFoundError, ValidationError
 from yt_dlp_script.settings import Settings, load_settings, save_settings
-from yt_dlp_script.utils import (
-    configure_logging,
+from yt_dlp_script.updater import (
+    UpdateOutcome,
     fetch_latest_version,
     get_current_version,
     is_newer_version,
+    update_yt_dlp,
+)
+from yt_dlp_script.utils import (
     is_playlist_url,
     normalize_url,
     open_folder,
     resolve_folder,
-    update_yt_dlp,
     validate_folder,
     validate_url,
 )
@@ -105,8 +106,18 @@ STATUS_COLORS: dict[str, str] = {
 class YTDLPDownloader(ctk.CTk):  # type: ignore[misc]  # customtkinter ships no type stubs
     """Main application window."""
 
-    def __init__(self, settings_path: Path = SETTINGS_FILE) -> None:
-        """Build the window, restore saved preferences and start background checks."""
+    def __init__(
+        self,
+        settings_path: Path = SETTINGS_FILE,
+        startup_update: UpdateOutcome | None = None,
+    ) -> None:
+        """Build the window and restore saved preferences.
+
+        Args:
+            settings_path: Where preferences are loaded from and saved to.
+            startup_update: Result of the launcher's update step. When None (the
+                window was opened directly), the version is checked in the background.
+        """
         super().__init__(fg_color=WINDOW_BG)
         self.title(f"{APP_NAME} · yt-dlp")
         self.geometry(WINDOW_GEOMETRY)
@@ -140,7 +151,10 @@ class YTDLPDownloader(ctk.CTk):  # type: ignore[misc]  # customtkinter ships no 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.after(UI_POLL_MS, self._poll_ui_queue)
-        threading.Thread(target=self._check_version_worker, daemon=True).start()
+        if startup_update is None:
+            threading.Thread(target=self._check_version_worker, daemon=True).start()
+        else:
+            self._show_startup_update(startup_update)
         self.url_entry.focus_set()
 
     # ── Widget creation ────────────────────────────────────────────────────────
@@ -552,10 +566,20 @@ class YTDLPDownloader(ctk.CTk):  # type: ignore[misc]  # customtkinter ships no 
                 hover_color=PRIMARY_HOVER,
                 text_color=PRIMARY_TEXT,
             )
+        elif latest is None:  # offline: don't claim it's up to date
+            self.version_label.configure(text=f"yt-dlp {current}", text_color=TEXT_MUTED)
         else:
             self.version_label.configure(
                 text=f"yt-dlp {current} · up to date", text_color=TEXT_MUTED
             )
+
+    def _show_startup_update(self, outcome: UpdateOutcome) -> None:
+        """Reflect the launcher's update step in the version badge and status line."""
+        self._on_version_check(outcome.current, outcome.latest)
+        if outcome.updated:
+            self._set_status(outcome.message, "success")
+        elif outcome.error:
+            self._set_status(outcome.message, "warning")
 
     def do_update(self) -> None:
         """Upgrade yt-dlp in the background. Not allowed during a download."""
@@ -765,12 +789,3 @@ class YTDLPDownloader(ctk.CTk):  # type: ignore[misc]  # customtkinter ships no 
             self._reset_progress()
             self._set_status(result.message, "error")
             messagebox.showerror("Download Failed", result.message)
-
-
-def main() -> None:
-    """Entry point for ``python -m yt_dlp_script`` and the console script."""
-    configure_logging(LOG_FILE)
-    ctk.set_appearance_mode("Dark")
-    ctk.set_default_color_theme("dark-blue")
-    app = YTDLPDownloader()
-    app.mainloop()

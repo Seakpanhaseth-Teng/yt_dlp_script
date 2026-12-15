@@ -51,7 +51,10 @@ FONT_BUTTON_LARGE: tuple[str, int, str] = (FONT_NAME, 15, "bold")
 
 # ── Timing ─────────────────────────────────────────────────────────────────────
 PIP_TIMEOUT: int = 300
+STARTUP_PIP_TIMEOUT: int = 120  # the user is waiting on the splash screen
 PYPI_TIMEOUT: int = 5
+# Set this environment variable (to anything) to skip the update check on launch.
+AUTO_UPDATE_DISABLE_ENV: str = "YTDLP_SCRIPT_NO_AUTO_UPDATE"
 UI_POLL_MS: int = 50
 PROGRESS_THROTTLE_S: float = 0.1
 

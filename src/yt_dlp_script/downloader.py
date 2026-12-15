@@ -22,7 +22,7 @@ from yt_dlp_script.config import (
     RESOLUTION_BEST,
     VIDEO_FORMATS,
 )
-from yt_dlp_script.exceptions import DownloadCancelledError, ValidationError
+from yt_dlp_script.exceptions import ValidationError, YTDLPError
 from yt_dlp_script.utils import (
     detect_ffmpeg,
     format_bytes,
@@ -32,6 +32,15 @@ from yt_dlp_script.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class DownloadCancelledError(YTDLPError, yt_dlp.utils.DownloadCancelled):  # type: ignore[misc]
+    """Raised when the user cancels an active download.
+
+    Subclasses yt-dlp's ``DownloadCancelled`` so yt-dlp re-raises it instead
+    of swallowing it when ``ignoreerrors`` is enabled (playlist mode).
+    """
+
 
 ProgressHook = Callable[[dict[str, Any]], None]
 

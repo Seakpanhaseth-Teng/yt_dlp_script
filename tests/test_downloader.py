@@ -9,6 +9,7 @@ import yt_dlp
 
 from yt_dlp_script.config import AUDIO_NONE
 from yt_dlp_script.downloader import (
+    DownloadCancelledError,
     DownloadManager,
     DownloadRequest,
     _YtDlpLogger,
@@ -19,7 +20,7 @@ from yt_dlp_script.downloader import (
     describe_progress,
     parse_height,
 )
-from yt_dlp_script.exceptions import DownloadCancelledError, ValidationError
+from yt_dlp_script.exceptions import ValidationError
 
 URL = "https://youtu.be/test"
 

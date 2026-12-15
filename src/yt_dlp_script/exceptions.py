@@ -1,6 +1,9 @@
-"""Custom exception hierarchy for the downloader application."""
+"""Custom exception hierarchy for the downloader application.
 
-from yt_dlp.utils import DownloadCancelled
+This module must not import yt_dlp: the launcher imports it (via utils) before
+the startup auto-update runs. ``DownloadCancelledError``, which has to subclass
+a yt-dlp exception, therefore lives in :mod:`yt_dlp_script.downloader`.
+"""
 
 
 class YTDLPError(Exception):
@@ -17,11 +20,3 @@ class FolderNotFoundError(ValidationError):
 
 class FolderNotWritableError(ValidationError):
     """Raised when the specified save folder is not writable."""
-
-
-class DownloadCancelledError(YTDLPError, DownloadCancelled):  # type: ignore[misc]  # yt-dlp is untyped
-    """Raised when the user cancels an active download.
-
-    Subclasses yt-dlp's ``DownloadCancelled`` so yt-dlp re-raises it instead
-    of swallowing it when ``ignoreerrors`` is enabled (playlist mode).
-    """
