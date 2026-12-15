@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
-yt-dlp-downloader = "yt_dlp_script.gui:main"
+yt-dlp-downloader = "yt_dlp_script.launcher:main"
 
 [project.urls]
 Homepage = "https://github.com/Seakpanhaseth/yt_dlp_script"

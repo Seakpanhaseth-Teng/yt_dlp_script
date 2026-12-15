@@ -11,7 +11,7 @@ Transform a monolithic YouTube downloader script into a modular, industry-standa
 - Python 3.11.9, customtkinter 5.2.2, yt-dlp 2026.3.17.
 - Tests use mock strategy: bypass `__init__`, wire MagicMock widgets (see `tests/conftest.py`).
 
-## Recent Work (Sessions 1-3)
+## Recent Work (Sessions 1-4)
 
 ### Session 1 — Initial Restructure
 - Monolithic `downloader.py` → `src/yt_dlp_script/` package: `config.py`, `exceptions.py`, `utils.py`, `downloader.py`, `gui.py`, `__init__.py`, `__main__.py`.
@@ -44,6 +44,13 @@ Transform a monolithic YouTube downloader script into a modular, industry-standa
 - **UX**: card layout (grid, resizable), Video/Audio-only segmented switch, Best quality, Opus/FLAC, Paste/Clear/Open buttons, inline validation errors, speed/ETA/stream/playlist-position status, saved preferences (`settings.py`, SSL bypass never saved), rotating log file in `~/.yt_dlp_script/`.
 - CI was red (37 lint errors, 7 unformatted files); now clean. 250 tests, 100% coverage outside widget construction.
 
+### Session 4 — Automatic yt-dlp Updates
+- New `launcher.py` (entry point for `python -m` and the console script): an `UpdateSplash` runs `updater.auto_update()` on a worker thread, then opens `YTDLPDownloader(startup_update=outcome)`. Closing the splash quits.
+- New `updater.py` holds all version/pip logic (moved from `utils.py`). Outside a venv it now runs `pip install --user` instead of refusing. Disable with `YTDLP_SCRIPT_NO_AUTO_UPDATE`.
+- **Import rule**: `launcher`, `updater`, `utils`, `exceptions`, `config` must never import `yt_dlp` (enforced by `TestImportIsolation`). `DownloadCancelledError` moved to `downloader.py` for this reason.
+- Splash `_close()` cancels leftover customtkinter `after` timers and resets `ScalingTracker.update_loop_running`; otherwise Tcl prints `invalid command name` and the main window loses DPI re-scaling.
+- Verified for real: updated 2026.3.17 → 2026.12.12 in ~8 s and the new version loaded without restart; no-update launch adds ~0.5 s. 270 tests.
+
 ## Next Steps (Highest Impact First)
 
 1. **Download queue** — multiple URL input, sequential processing, job tracking (queued → downloading → done/failed).
@@ -58,9 +65,11 @@ src/yt_dlp_script/
 ├── __init__.py          # Package marker
 ├── __main__.py          # Entry point
 ├── config.py            # Constants, colors, dimensions, defaults
-├── exceptions.py        # Custom exception classes
+├── exceptions.py        # Custom exception classes (no yt_dlp import)
+├── launcher.py          # Entry point: update splash → main window
+├── updater.py           # Version check + pip upgrade (no yt_dlp import)
 ├── settings.py          # Persisted user preferences (validated, atomic write)
-├── utils.py             # Validation, FFmpeg, versions, formatting, logging, open_folder
+├── utils.py             # Validation, FFmpeg, formatting, logging, open_folder
 ├── downloader.py        # DownloadManager + DownloadRequest/Result + pure helpers
 └── gui.py               # YTDLPDownloader — CustomTkinter GUI
 tests/
@@ -68,6 +77,8 @@ tests/
 ├── test_utils.py
 ├── test_downloader.py
 ├── test_settings.py
+├── test_updater.py
+├── test_launcher.py
 └── test_gui.py          # no display required
 ```
 
@@ -76,7 +87,8 @@ tests/
 - GUI tests mock widgets: `__init__` patched, object via `__new__`, all widget attrs as `MagicMock`. Headless CI works.
 - Download cancellation is best-effort (works during progress hook callbacks only).
 - No `.env` support (no `python-dotenv` dep needed). FFmpeg overridable via `YTDLP_FFMPEG_EXECUTABLE` env var.
-- `update_yt_dlp()` refuses to run outside a virtual environment.
+- yt-dlp auto-updates on every launch, before `yt_dlp` is imported. Outside a venv it installs with `pip --user`.
+- Entry point is `yt_dlp_script.launcher:main` (`gui.main` no longer exists).
 
 ## Commands
 ```bash
@@ -89,4 +101,4 @@ make ci                                 # Full CI pipeline (lint + format-check 
 ```
 
 ## Git Status
-Session 3 changes are uncommitted on `main`.
+Work is on branch `improve-ux-and-reliability` (session 3 committed; session 4 uncommitted).

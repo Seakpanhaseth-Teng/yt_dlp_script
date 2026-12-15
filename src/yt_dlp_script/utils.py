@@ -1,8 +1,8 @@
-"""Pure helpers: validation, FFmpeg detection, versions, formatting, OS glue."""
+"""Pure helpers: validation, FFmpeg detection, formatting, logging and OS glue.
 
-import http.client
-import importlib.metadata
-import json
+Must not import yt_dlp (the launcher uses it before the startup auto-update).
+"""
+
 import logging
 import logging.handlers
 import os
@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +17,7 @@ from yt_dlp_script.config import (
     FFMPEG_EXECUTABLE,
     LOG_BACKUP_COUNT,
     LOG_MAX_BYTES,
-    PIP_TIMEOUT,
     PROJECT_ROOT,
-    PYPI_API_URL,
-    PYPI_TIMEOUT,
 )
 from yt_dlp_script.exceptions import (
     FolderNotFoundError,
@@ -118,79 +114,6 @@ def detect_ffmpeg() -> str | None:
         return ffmpeg_dir
     logger.warning("ffmpeg not found. Video/audio processing may fail.")
     return None
-
-
-# ── Versions ───────────────────────────────────────────────────────────────────
-
-
-def get_current_version() -> str | None:
-    """Return the installed yt-dlp version, or None if it is not installed."""
-    try:
-        return importlib.metadata.version("yt-dlp")
-    except importlib.metadata.PackageNotFoundError:
-        return None
-
-
-def fetch_latest_version() -> str | None:
-    """Return the newest yt-dlp version on PyPI, or None on any network/parse failure."""
-    try:
-        with urllib.request.urlopen(PYPI_API_URL, timeout=PYPI_TIMEOUT) as response:
-            data: dict[str, Any] = json.loads(response.read().decode("utf-8"))
-            version = data["info"]["version"]
-            return version if isinstance(version, str) else None
-    # URLError and socket timeouts are OSError; JSONDecodeError/UnicodeError are ValueError.
-    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
-        return None
-
-
-def _version_key(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in re.findall(r"\d+", version))
-
-
-def is_newer_version(latest: str | None, current: str | None) -> bool:
-    """Return True when *latest* is strictly newer than *current*.
-
-    yt-dlp uses date versions (``2026.03.17``), so ``2026.3.17`` and
-    ``2026.03.17`` compare equal and a local dev build is never "outdated".
-    """
-    if not latest or not current:
-        return False
-    latest_key, current_key = _version_key(latest), _version_key(current)
-    if latest_key and current_key:
-        return latest_key > current_key
-    return latest != current
-
-
-def update_yt_dlp() -> str:
-    """Upgrade yt-dlp with pip in the current virtual environment.
-
-    Returns:
-        A human-readable status message.
-    """
-    if getattr(sys, "frozen", False):
-        return "Updating is not supported in the standalone app. Download a newer release."
-    if sys.prefix == sys.base_prefix:
-        return "Update requires a virtual environment. Activate a venv and try again."
-
-    try:
-        result: subprocess.CompletedProcess[str] = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"],
-            capture_output=True,
-            text=True,
-            timeout=PIP_TIMEOUT,
-            creationflags=_NO_WINDOW_FLAGS,
-        )
-    except subprocess.TimeoutExpired:
-        return "Update failed: timed out."
-    except OSError as e:
-        return f"Update failed: {e}"
-
-    if result.returncode == 0:
-        return "Update successful! Please restart the application."
-    logger.error("pip upgrade failed:\n%s", result.stderr)
-    stderr_lines = [line for line in (result.stderr or "").splitlines() if line.strip()]
-    detail = stderr_lines[-1] if stderr_lines else f"pip exited with code {result.returncode}"
-    return f"Update failed: {detail}"
 
 
 # ── Formatting ─────────────────────────────────────────────────────────────────

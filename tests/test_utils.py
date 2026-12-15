@@ -1,8 +1,4 @@
-import http.client
-import importlib.metadata
 import logging
-import subprocess
-import urllib.error
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,19 +14,15 @@ from yt_dlp_script.utils import (
     URL_PATTERN,
     configure_logging,
     detect_ffmpeg,
-    fetch_latest_version,
     format_bytes,
     format_duration,
     format_eta,
     format_speed,
-    get_current_version,
-    is_newer_version,
     is_playlist_url,
     normalize_url,
     open_folder,
     resolve_folder,
     strip_ansi,
-    update_yt_dlp,
     validate_folder,
     validate_url,
 )
@@ -163,68 +155,6 @@ class TestDetectFFmpeg:
         assert detect_ffmpeg() is None
 
 
-class TestVersion:
-    @patch("yt_dlp_script.utils.importlib.metadata.version", return_value="2024.1.0")
-    def test_get_current_version(self, mock_version: MagicMock) -> None:
-        assert get_current_version() == "2024.1.0"
-
-    @patch(
-        "yt_dlp_script.utils.importlib.metadata.version",
-        side_effect=importlib.metadata.PackageNotFoundError,
-    )
-    def test_get_current_version_failure(self, mock_version: MagicMock) -> None:
-        assert get_current_version() is None
-
-    @staticmethod
-    def _response(body: bytes) -> MagicMock:
-        response = MagicMock()
-        response.read.return_value = body
-        response.__enter__.return_value = response
-        return response
-
-    @patch("yt_dlp_script.utils.urllib.request.urlopen")
-    def test_fetch_latest_version(self, mock_urlopen: MagicMock) -> None:
-        mock_urlopen.return_value = self._response(b'{"info": {"version": "2024.2.0"}}')
-        assert fetch_latest_version() == "2024.2.0"
-
-    @pytest.mark.parametrize(
-        "error",
-        [
-            urllib.error.URLError("network error"),
-            TimeoutError("read timed out"),
-            ConnectionResetError("reset"),
-            http.client.IncompleteRead(b""),
-        ],
-    )
-    def test_fetch_network_failures(self, error: Exception) -> None:
-        with patch("yt_dlp_script.utils.urllib.request.urlopen", side_effect=error):
-            assert fetch_latest_version() is None
-
-    @pytest.mark.parametrize(
-        "body", [b"not json", b"{}", b'{"info": null}', b'{"info": {"version": 1}}']
-    )
-    def test_fetch_bad_payload(self, body: bytes) -> None:
-        with patch("yt_dlp_script.utils.urllib.request.urlopen", return_value=self._response(body)):
-            assert fetch_latest_version() is None
-
-
-class TestIsNewerVersion:
-    @pytest.mark.parametrize(
-        ("latest", "current", "expected"),
-        [
-            ("2026.03.17", "2026.3.17", False),
-            ("2026.04.01", "2026.03.17", True),
-            ("2026.03.17", "2026.04.01", False),
-            ("2026.10.1", "2026.9.30", True),
-            (None, "2026.1.1", False),
-            ("2026.1.1", None, False),
-            ("beta", "alpha", True),
-        ],
-    )
-    def test_compare(self, latest: str | None, current: str | None, expected: bool) -> None:
-        assert is_newer_version(latest, current) is expected
-
-
 class TestFormatting:
     @pytest.mark.parametrize(
         ("seconds", "expected"),
@@ -272,55 +202,6 @@ class TestFormatting:
 
     def test_strip_ansi(self) -> None:
         assert strip_ansi("\x1b[0;94m 45.0%\x1b[0m") == " 45.0%"
-
-
-class TestUpdate:
-    @pytest.fixture
-    def venv(self) -> Iterator[None]:
-        with (
-            patch("yt_dlp_script.utils.sys.prefix", "/venv"),
-            patch("yt_dlp_script.utils.sys.base_prefix", "/system"),
-        ):
-            yield
-
-    @pytest.mark.usefixtures("venv")
-    def test_success(self) -> None:
-        with patch("yt_dlp_script.utils.subprocess.run", return_value=MagicMock(returncode=0)):
-            assert "successful" in update_yt_dlp().lower()
-
-    @pytest.mark.usefixtures("venv")
-    def test_failure_shows_last_stderr_line(self) -> None:
-        completed = MagicMock(returncode=1, stderr="noise\nERROR: no matching distribution\n\n")
-        with patch("yt_dlp_script.utils.subprocess.run", return_value=completed):
-            assert update_yt_dlp() == "Update failed: ERROR: no matching distribution"
-
-    @pytest.mark.usefixtures("venv")
-    def test_failure_without_stderr(self) -> None:
-        completed = MagicMock(returncode=2, stderr="")
-        with patch("yt_dlp_script.utils.subprocess.run", return_value=completed):
-            assert "code 2" in update_yt_dlp()
-
-    def test_no_venv_returns_warning(self) -> None:
-        with (
-            patch("yt_dlp_script.utils.sys.prefix", "/system"),
-            patch("yt_dlp_script.utils.sys.base_prefix", "/system"),
-        ):
-            assert "virtual environment" in update_yt_dlp().lower()
-
-    def test_frozen_app_refuses(self) -> None:
-        with patch("yt_dlp_script.utils.sys.frozen", True, create=True):
-            assert "standalone" in update_yt_dlp()
-
-    @pytest.mark.usefixtures("venv")
-    def test_timeout(self) -> None:
-        error = subprocess.TimeoutExpired(cmd=["pip"], timeout=30)
-        with patch("yt_dlp_script.utils.subprocess.run", side_effect=error):
-            assert "timed out" in update_yt_dlp().lower()
-
-    @pytest.mark.usefixtures("venv")
-    def test_os_error(self) -> None:
-        with patch("yt_dlp_script.utils.subprocess.run", side_effect=OSError("permission denied")):
-            assert "permission denied" in update_yt_dlp().lower()
 
 
 class TestOpenFolder:

@@ -21,8 +21,11 @@ from yt_dlp_script.config import (
     MODE_AUDIO,
     PRIMARY_COLOR,
     SECONDARY_BTN,
+    SUCCESS_COLOR,
+    WARNING_COLOR,
 )
 from yt_dlp_script.downloader import DownloadRequest, DownloadResult, ProgressUpdate
+from yt_dlp_script.updater import UpdateOutcome
 
 VALID_URL = "https://youtu.be/dQw4w9WgXcQ"
 
@@ -286,9 +289,9 @@ class TestOnVersionCheck:
         assert "up to date" in app.version_label.configure.call_args.kwargs["text"]
         app.update_btn.configure.assert_not_called()
 
-    def test_offline(self, app: Any) -> None:
+    def test_offline_makes_no_up_to_date_claim(self, app: Any) -> None:
         app._on_version_check("2024.1.1", None)
-        assert "up to date" in app.version_label.configure.call_args.kwargs["text"]
+        assert app.version_label.configure.call_args.kwargs["text"] == "yt-dlp 2024.1.1"
 
     def test_never_touches_download_status(self, app: Any) -> None:
         app._on_version_check("2024.1.1", "2024.2.1")
@@ -302,6 +305,30 @@ class TestOnVersionCheck:
             app._check_version_worker()
         app._drain_ui_queue()
         assert "update available" in app.version_label.configure.call_args.kwargs["text"]
+
+
+class TestShowStartupUpdate:
+    def test_successful_update(self, app: Any) -> None:
+        outcome = UpdateOutcome(
+            "2026.12.12", "2026.12.12", updated=True, message="yt-dlp updated: a → b."
+        )
+        app._show_startup_update(outcome)
+        assert "up to date" in app.version_label.configure.call_args.kwargs["text"]
+        app.status_label.configure.assert_called_once_with(
+            text="yt-dlp updated: a → b.", text_color=SUCCESS_COLOR
+        )
+
+    def test_failed_update_offers_manual_retry(self, app: Any) -> None:
+        outcome = UpdateOutcome("2026.3.17", "2026.12.12", message="Update failed: x", error=True)
+        app._show_startup_update(outcome)
+        assert app.update_btn.configure.call_args.kwargs["text"] == "Update now"
+        app.status_label.configure.assert_called_once_with(
+            text="Update failed: x", text_color=WARNING_COLOR
+        )
+
+    def test_already_current_leaves_status_alone(self, app: Any) -> None:
+        app._show_startup_update(UpdateOutcome("2026.12.12", "2026.12.12", message="ok"))
+        app.status_label.configure.assert_not_called()
 
 
 class TestDoUpdate:
