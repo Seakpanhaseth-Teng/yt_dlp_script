@@ -20,6 +20,10 @@ dependencies = [
 [project.scripts]
 yt-dlp-downloader = "yt_dlp_script.launcher:main"
 
+# Same entry point, but the generated .exe opens no console window (double-click friendly).
+[project.gui-scripts]
+yt-dlp-downloader-gui = "yt_dlp_script.launcher:main"
+
 [project.urls]
 Homepage = "https://github.com/Seakpanhaseth/yt_dlp_script"
 Repository = "https://github.com/Seakpanhaseth/yt_dlp_script"

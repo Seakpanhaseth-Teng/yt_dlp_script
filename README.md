@@ -67,8 +67,13 @@ quality), and audio-only mode is disabled.
 
 ```bash
 yt-dlp-downloader          # installed console script
+yt-dlp-downloader-gui      # same app, no console window (good target for a desktop shortcut)
 python -m yt_dlp_script    # or as a module
 ```
+
+On Windows, find the GUI launcher with `where.exe yt-dlp-downloader-gui` (or look in your Python
+`Scripts` folder). Then right-click it and choose *Send to → Desktop (create shortcut)* so you can
+start the app with a double-click.
 
 1. **Paste a link** – use the *Paste* button or Ctrl+V
 2. **Choose a folder** – defaults to your Downloads folder; *Open* reveals it in your file manager
